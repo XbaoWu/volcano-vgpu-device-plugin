@@ -40,6 +40,7 @@ import (
 	"volcano.sh/k8s-device-plugin/pkg/plugin"
 	"volcano.sh/k8s-device-plugin/pkg/rm"
 	"volcano.sh/k8s-device-plugin/pkg/util"
+	utilclient "volcano.sh/k8s-device-plugin/pkg/util/client"
 	"volcano.sh/k8s-device-plugin/pkg/watch"
 )
 
@@ -217,6 +218,7 @@ func main() {
 			EnvVars: []string{"DEVICE_CONFIG_NAMESPACE"},
 		},
 	}
+	c.Flags = append(c.Flags, utilclient.Flags()...)
 	o.flags = c.Flags
 
 	err := c.Run(os.Args)

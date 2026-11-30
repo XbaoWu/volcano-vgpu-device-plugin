@@ -17,26 +17,35 @@ limitations under the License.
 package client
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
 
+	"github.com/urfave/cli/v2"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/klog/v2"
+
+	pluginflags "volcano.sh/k8s-device-plugin/pkg/flags"
 )
 
 var (
-	kubeClient kubernetes.Interface
-	once       sync.Once
+	kubeClient   kubernetes.Interface
+	clientConfig pluginflags.KubeClientConfig
+	once         sync.Once
 )
+
+// Flags returns the Kubernetes client flags. They must be parsed before GetClient is called.
+func Flags() []cli.Flag {
+	return clientConfig.Flags()
+}
 
 // GetClient returns the shared Kubernetes client singleton.
 func GetClient() kubernetes.Interface {
 	once.Do(func() {
 		var err error
-		kubeClient, err = NewClient()
+		kubeClient, err = NewClientWithConfig(clientConfig)
 		if err != nil {
 			klog.Errorf("Failed to initialize Kubernetes client: %v", err)
 			panic(err)
@@ -46,6 +55,7 @@ func GetClient() kubernetes.Interface {
 }
 
 // SetClient overrides the Kubernetes client singleton (primarily for testing).
+// It must not be called concurrently with GetClient or ResetClient.
 func SetClient(c kubernetes.Interface) {
 	kubeClient = c
 	once = sync.Once{}
@@ -53,29 +63,37 @@ func SetClient(c kubernetes.Interface) {
 }
 
 // ResetClient resets the Kubernetes client singleton (primarily for testing).
+// It must not be called concurrently with GetClient or SetClient.
 func ResetClient() {
 	kubeClient = nil
 	once = sync.Once{}
 }
 
-// NewClient connects to an API server.
-func NewClient() (kubernetes.Interface, error) {
-	kubeConfig := os.Getenv("KUBECONFIG")
-	if kubeConfig == "" {
-		kubeConfig = filepath.Join(os.Getenv("HOME"), ".kube", "config")
+// NewClientWithConfig connects using explicitly provided Kubernetes client settings.
+func NewClientWithConfig(clientConfig pluginflags.KubeClientConfig) (kubernetes.Interface, error) {
+	qps := float32(clientConfig.KubeAPIQPS)
+	if math.IsNaN(float64(qps)) || math.IsInf(float64(qps), 0) || qps <= 0 {
+		klog.Warningf("Invalid Kubernetes API QPS %v; falling back to default %v", clientConfig.KubeAPIQPS, rest.DefaultQPS)
+		clientConfig.KubeAPIQPS = float64(rest.DefaultQPS)
 	}
-	config, err := clientcmd.BuildConfigFromFlags("", kubeConfig)
+	if clientConfig.KubeAPIBurst <= 0 {
+		klog.Warningf("Invalid Kubernetes API burst %d; falling back to default %d", clientConfig.KubeAPIBurst, rest.DefaultBurst)
+		clientConfig.KubeAPIBurst = rest.DefaultBurst
+	}
+
+	// Preserve the previous default lookup before falling back to in-cluster credentials.
+	if clientConfig.KubeConfig == "" {
+		clientConfig.KubeConfig = filepath.Join(os.Getenv("HOME"), ".kube", "config")
+	}
+	config, err := clientConfig.NewClientSetConfig()
+	if err != nil && clientConfig.KubeConfig != "" {
+		klog.Infof("BuildConfigFromFlags failed for file %s: %v using inClusterConfig", clientConfig.KubeConfig, err)
+		clientConfig.KubeConfig = ""
+		config, err = clientConfig.NewClientSetConfig()
+	}
 	if err != nil {
-		klog.Infof("BuildConfigFromFlags failed for file %s: %v using inClusterConfig", kubeConfig, err)
-		config, err = rest.InClusterConfig()
-		if err != nil {
-			klog.Errorf("InClusterConfig Failed for err:%s", err.Error())
-			return nil, err
-		}
+		return nil, err
 	}
-	KubeClient, err := kubernetes.NewForConfig(config)
-	if err != nil {
-		klog.Errorf("new config error %s", err.Error())
-	}
-	return KubeClient, err
+	klog.Infof("Kubernetes client rate limits: QPS=%v, Burst=%d", config.QPS, config.Burst)
+	return kubernetes.NewForConfig(config)
 }

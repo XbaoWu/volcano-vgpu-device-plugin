@@ -34,6 +34,9 @@ import (
 	v1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/scheme"
+
+	pluginflags "volcano.sh/k8s-device-plugin/pkg/flags"
+	utilclient "volcano.sh/k8s-device-plugin/pkg/util/client"
 )
 
 func TestPodAllocationTrySuccessLockState(t *testing.T) {
@@ -124,7 +127,12 @@ contexts:
     cluster: test
 current-context: test
 `, server.URL)), 0600))
-	t.Setenv("KUBECONFIG", kubeconfig)
+	cs, err := utilclient.NewClientWithConfig(pluginflags.KubeClientConfig{
+		KubeConfig: kubeconfig, KubeAPIQPS: 5, KubeAPIBurst: 10,
+	})
+	require.NoError(t, err)
+	utilclient.SetClient(cs)
+	t.Cleanup(utilclient.ResetClient)
 
 	for _, tt := range []struct {
 		name     string
